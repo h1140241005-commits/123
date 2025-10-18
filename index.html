@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SDGs不塑永續 -淨灘</title>
+  <style>
+    :root{
+      --header-height:72px;
+      --score-size:20px;
+    }
+    html,body{height:100%;margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans TC',sans-serif;background:#87CEEB;}
+    /* 背景：天空、海、沙灘 */
+    .scene{
+      position:relative;min-height:100vh;overflow:hidden;
+      background:linear-gradient(#87CEEB 0%, #87CEEB 35%, #2ea4e3 36%, #2ea4e3 55%, #f0d79d 56%, #f0d79d 100%);
+    }
+
+    header{position:fixed;left:16px;top:8px;z-index:2000;height:var(--header-height);display:flex;align-items:flex-start}
+    header h1{font-size:24px;font-weight:800;margin:6px 0;padding:0;color:#0b3b5a}
+
+    /* 分數區在右上角 */
+    .scoreboard{position:fixed;right:16px;top:12px;z-index:2000;text-align:right}
+    .scoreboard .label{font-size:12px;color:#034a6e}
+    .scoreboard .score{font-size:20px;font-weight:700;color:#012e3a}
+
+    /* 垃圾區容器，覆蓋整個畫面但我們會把垃圾限制在下半部 */
+    #trash-layer{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+
+    .trash{
+      position:absolute;pointer-events:auto;user-select:none;cursor:pointer;transform-origin:center center;transition:transform 120ms ease, opacity 300ms ease;
+      display:flex;align-items:center;justify-content:center;font-size:20px;
+      filter:drop-shadow(0 3px 4px rgba(0,0,0,0.25));
+    }
+    .trash .icon{display:inline-block;font-size:28px;transform-origin:center center}
+    .trash.small{width:36px;height:36px}
+    .trash.medium{width:56px;height:56px}
+    .trash.large{width:80px;height:80px}
+
+    /* 被撿掉的動畫 */
+    .collected{opacity:0;transform:scale(0.3) rotate(30deg)}
+
+    /* 任務完成覆蓋層 */
+    .overlay{position:fixed;inset:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;z-index:3000;visibility:hidden;opacity:0;transition:opacity 200ms ease}
+    .overlay.show{visibility:visible;opacity:1}
+    .dialog{background:white;padding:24px 28px;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,0.3);max-width:420px;text-align:center}
+    .dialog h2{margin:0 0 8px;font-size:22px;color:#04607a}
+    .dialog p{margin:0 0 18px;color:#234e57}
+    .dialog .actions{display:flex;gap:12px;justify-content:center}
+    .btn{padding:10px 14px;border-radius:8px;border:none;font-weight:700;cursor:pointer}
+    .btn.primary{background:#0b79a3;color:white}
+    .btn.ghost{background:#eef6f8;color:#0b79a3;border:1px solid #dbeff3}
+
+    /* footer 小說明 */
+    footer{position:fixed;left:0;right:0;bottom:6px;text-align:center;font-size:12px;color:#033e50}
+
+    @media (max-width:480px){header h1{font-size:18px} .trash .icon{font-size:22px}}
+  </style>
+</head>
+<body>
+  <div class="scene">
+    <header aria-hidden="true"><h1>SDGs不塑永續 -淨灘</h1></header>
+
+    <div class="scoreboard" aria-live="polite">
+      <div class="label">分數</div>
+      <div class="score" id="score">0</div>
+      <div style="font-size:12px;color:#05607a;margin-top:6px">已撿：<span id="pickedCount">0</span>/50</div>
+    </div>
+
+    <div id="trash-layer" aria-hidden="false"></div>
+
+    <div class="overlay" id="overlay" role="dialog" aria-modal="true">
+      <div class="dialog">
+        <h2 id="overlay-title">任務成功！</h2>
+        <p id="overlay-sub">你已清理完所有垃圾。繼續保持海洋清潔！</p>
+        <div class="actions">
+          <button class="btn primary" id="nextBtn">前往下一關</button>
+          <button class="btn ghost" id="restartBtn">重新開始</button>
+        </div>
+      </div>
+    </div>
+
+    <footer>提示：點選海灘上的垃圾來撿起，依體積大小獲得不同分數。</footer>
+  </div>
+
+  <script>
+    // 垃圾類型設定 (icon可用 emoji 或簡單的 SVG / 文字代表)
+    const TRASH_TYPES = [
+      {id:'bottle', label:'保特瓶', icon:'🥤', size:'small', points:5},
+      {id:'paper', label:'紙類', icon:'🧻', size:'small', points:4},
+      {id:'box', label:'餐盒', icon:'🍱', size:'medium', points:8},
+      {id:'bag', label:'塑膠袋', icon:'🛍️', size:'medium', points:7},
+      {id:'foam', label:'保麗龍', icon:'📦', size:'large', points:12},
+      {id:'cup', label:'飲料杯', icon:'🥛', size:'small', points:6},
+      {id:'drift', label:'漂流垃圾', icon:'🪵', size:'large', points:10}
+    ];
+
+    const TOTAL = 50;
+    const trashLayer = document.getElementById('trash-layer');
+    const scoreEl = document.getElementById('score');
+    const pickedEl = document.getElementById('pickedCount');
+    const overlay = document.getElementById('overlay');
+    const nextBtn = document.getElementById('nextBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    let score = 0; let picked = 0;
+
+    function rand(min,max){return Math.random()*(max-min)+min}
+
+    function createTrash(id){
+      const type = TRASH_TYPES[Math.floor(Math.random()*TRASH_TYPES.length)];
+      const el = document.createElement('div');
+      el.className = 'trash '+ type.size;
+      el.dataset.type = type.id;
+      el.dataset.points = type.points;
+      el.title = type.label + '（'+ type.points + '分）';
+
+      // 隨機角度
+      const angle = Math.floor(rand(-60,60));
+      el.style.transform = `rotate(${angle}deg)`;
+
+      // 隨機位置：限定在畫面的下半部 (55% - 90%)，並左右 2%-92%
+      el.style.left = (rand(2,92)) + '%';
+      el.style.top = (rand(55,90)) + '%';
+
+      // 顯示 icon
+      const span = document.createElement('span');
+      span.className = 'icon';
+      span.textContent = type.icon;
+      el.appendChild(span);
+
+      // 為了豐富感，隨機微調大小
+      const scale = (type.size==='small')? rand(0.8,1.2) : (type.size==='medium')? rand(0.9,1.25) : rand(1.05,1.4);
+      el.style.fontSize = (20 * scale) + 'px';
+
+      // 點擊事件：撿起
+      el.addEventListener('click', (e)=>{
+        // 防止重複點擊
+        if(el.classList.contains('collected')) return;
+        el.classList.add('collected');
+        // 加分
+        const pts = parseInt(el.dataset.points,10)||1;
+        score += pts;
+        picked += 1;
+        scoreEl.textContent = score;
+        pickedEl.textContent = picked;
+        // 小動畫後移除 DOM
+        setTimeout(()=>{
+          el.remove();
+          checkWin();
+        }, 300);
+      });
+
+      return el;
+    }
+
+    function spawnAll(total=TOTAL){
+      trashLayer.innerHTML = '';
+      score = 0; picked = 0; scoreEl.textContent = 0; pickedEl.textContent = 0; overlay.classList.remove('show');
+      // 隨機產生 total 個垃圾
+      for(let i=0;i<total;i++){
+        const t = createTrash(i);
+        trashLayer.appendChild(t);
+      }
+    }
+
+    function checkWin(){
+      if(picked >= TOTAL){
+        // 顯示任務成功
+        document.getElementById('overlay-title').textContent = '任務成功！';
+        document.getElementById('overlay-sub').textContent = `你獲得 ${score} 分，已清理完所有 ${TOTAL} 個垃圾。`;
+        overlay.classList.add('show');
+      }
+    }
+
+    // 下一關：這裡簡單示範為加分、增加難度或重新產生更多垃圾
+    nextBtn.addEventListener('click', ()=>{
+      // 此處簡單示範：回到下一關時垃圾數量增加 10 個（上限 120）
+      const nextTotal = Math.min(120, TOTAL + 10);
+      // 更新 TOTAL 一般不變動常數，這裡用 spawnAll 傳新數量
+      spawnAll(nextTotal);
+      // 更新顯示的總數 (picked 的分母顯示仍用 TOTAL 在畫面，若要同步可改)
+      // 我們也會更新 TOTAL_DISPLAY
+      // 將 global TOTAL 視為初始值，若想儲存關卡請擴充
+      overlay.classList.remove('show');
+    });
+
+    restartBtn.addEventListener('click', ()=>{
+      spawnAll(TOTAL);
+    });
+
+    // 首次生成
+    spawnAll(TOTAL);
+
+    // 鍵盤快捷：按 R 重開
+    window.addEventListener('keydown', (e)=>{
+      if(e.key.toLowerCase()==='r') spawnAll(TOTAL);
+    });
+  </script>
+</body>
+</html>
